@@ -1,0 +1,58 @@
+
+name: FNF iOS 15 Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Haxe
+        uses: krdlab/setup-haxe@master
+        with:
+          haxe-version: 4.3.7
+
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '16.4'
+
+      - name: Install dependencies
+        run: |
+          haxelib install hmm --quiet
+          haxelib run hmm install --quiet
+
+      - name: Build HXCPP tools
+        run: |
+          cd "$(haxelib libpath hxcpp)tools/hxcpp"
+          haxe compile.hxml
+
+      - name: Rebuild Lime iOS
+        run: haxelib run lime rebuild ios
+
+      - name: Build FNF iOS
+        run: haxelib run lime build ios -nosign
+
+      - name: Package IPA
+        run: |
+          cd export/release/ios/build/Release-iphoneos
+          mkdir Payload
+          cp -R ./*.app Payload/
+          zip -r Funkin-iOS.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Funkin-iOS-IPA
+          path: export/release/ios/build/Release-iphoneos/Funkin-iOS.ipa
