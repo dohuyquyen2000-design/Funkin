@@ -1,4 +1,3 @@
-
 name: FNF iOS 15 Build
 
 on:
@@ -7,10 +6,24 @@ on:
     branches:
       - main
 
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Extra Funkin' flags used for every lime command below.
+  #  - NO_FEATURE_MOBILE_AGESIGNALS: extension-agesignals uses the DeclaredAgeRange framework,
+  #    which only exists in the iOS 26 SDK (Xcode 26). We build with Xcode 16.4, so turn it off.
+  FUNKIN_FLAGS: -DNO_FEATURE_MOBILE_AGESIGNALS
+
 jobs:
   build-ios:
+    name: Build unsigned IPA (iOS 15+)
     runs-on: macos-15-intel
-    timeout-minutes: 120
+    timeout-minutes: 240
 
     steps:
       - name: Checkout source
@@ -19,40 +32,79 @@ jobs:
           submodules: recursive
 
       - name: Setup Haxe
-        uses: krdlab/setup-haxe@master
+        uses: krdlab/setup-haxe@v2
         with:
           haxe-version: 4.3.7
+
+      - name: Set HAXEPATH
+        run: echo "HAXEPATH=$HAXE_STD_PATH/.." >> "$GITHUB_ENV"
 
       - name: Setup Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: '16.4'
 
+      - name: Show toolchain info
+        run: |
+          haxe --version
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          df -h /
+
       - name: Install dependencies
         run: |
           haxelib install hmm --quiet
           haxelib run hmm install --quiet
+
+      # `haxelib git` checks out the pinned commit but leaves Lime's git submodules on the
+      # versions of the default branch, which breaks `lime rebuild` ("No such file or directory").
+      - name: Sync Lime submodules
+        run: |
+          cd "$(haxelib libpath lime)"
+          git rev-parse HEAD
+          git submodule sync --recursive
+          git submodule update --init --recursive --force
+
+      # Lime hardcodes iOS 16.0 as the minimum version for its native library.
+      # Lower it to 15.0 so the whole app really runs on iOS 15.
+      - name: Lower Lime minimum iOS version to 15.0
+        run: |
+          BUILD_XML="$(haxelib libpath lime)project/Build.xml"
+          perl -pi -e 's/name="HXCPP_IOS_MIN_VERSION" value="16\.0"/name="HXCPP_IOS_MIN_VERSION" value="15.0"/' "$BUILD_XML"
+          grep -n "HXCPP_IOS_MIN_VERSION" "$BUILD_XML"
+          grep -q 'name="HXCPP_IOS_MIN_VERSION" value="15.0"' "$BUILD_XML"
 
       - name: Build HXCPP tools
         run: |
           cd "$(haxelib libpath hxcpp)tools/hxcpp"
           haxe compile.hxml
 
-      - name: Rebuild Lime iOS
-        run: haxelib run lime rebuild ios
+      - name: Rebuild Lime for iOS
+        run: haxelib run lime rebuild ios -release $FUNKIN_FLAGS -DNO_FEATURE_COMPRESSED_TEXTURES
 
-      - name: Build FNF iOS
-        run: haxelib run lime build ios -nosign
+      - name: Build Funkin' for iOS (unsigned)
+        run: haxelib run lime build ios -release -nosign $FUNKIN_FLAGS
 
       - name: Package IPA
         run: |
-          cd export/release/ios/build/Release-iphoneos
-          mkdir Payload
-          cp -R ./*.app Payload/
-          zip -r Funkin-iOS.ipa Payload
+          APP_PATH="$(find export/release/ios -type d -name '*.app' -path '*Release-iphoneos*' -prune -print | head -n 1)"
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::Could not find the built .app under export/release/ios"
+            find export/release/ios -maxdepth 4 -name '*.app' || true
+            exit 1
+          fi
+          echo "Packaging $APP_PATH"
+          rm -rf ipa
+          mkdir -p ipa/Payload
+          cp -R "$APP_PATH" ipa/Payload/
+          (cd ipa && zip -qry Funkin-iOS15.ipa Payload)
+          ls -lh ipa/Funkin-iOS15.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Funkin-iOS-IPA
-          path: export/release/ios/build/Release-iphoneos/Funkin-iOS.ipa
+          name: Funkin-iOS15-IPA
+          path: ipa/Funkin-iOS15.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
