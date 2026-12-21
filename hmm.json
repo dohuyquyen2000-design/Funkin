@@ -132,7 +132,8 @@
     {
       "name": "hxcpp",
       "type": "git",
-      "ref": "0376e9b19af9a4d91f9d9afc131a358467856a10",
+      "dir" : null,
+      "ref": "450d112e50acff57b1bc9d584dcf1374c9e33995",
       "url": "https://github.com/FunkinCrew/hxcpp"
     },
     {
