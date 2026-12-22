@@ -1,3 +1,4 @@
+
 {
   "dependencies": [
     {
@@ -131,7 +132,7 @@
     {
       "name": "hxcpp",
       "type": "git",
-      "ref": "e59c597b859710674339b5eb0ae448159784621b",
+      "ref": "16b6ad69cde1eb9d16eac29a319bc0ccb4dce925",
       "url": "https://github.com/FunkinCrew/hxcpp"
     },
     {
