@@ -79,6 +79,13 @@ jobs:
           cd "$(haxelib libpath hxcpp)tools/hxcpp"
           haxe compile.hxml
 
+      # The `lime` tool itself runs on the Mac and needs a Mac copy of lime.ndll,
+      # which the Git version of Lime does not ship.
+      - name: Rebuild Lime for macOS (used by the lime tool)
+        run: |
+          haxelib run lime rebuild mac -64 -release
+          test -f "$(haxelib libpath lime)ndll/Mac64/lime.ndll"
+
       - name: Rebuild Lime for iOS
         run: haxelib run lime rebuild ios -release $FUNKIN_FLAGS -DNO_FEATURE_COMPRESSED_TEXTURES
 
