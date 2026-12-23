@@ -54,3 +54,12 @@ void Apple_ScreenUtil_GetScreenSize(double* width, double* height)
   (*width) = 0.0;
   (*height) = 0.0;
 }
+#if TARGET_OS_IOS && defined(__arm64__)
+__asm__(
+  ".text\n"
+  ".p2align 2\n"
+  ".globl _objc_claimAutoreleasedReturnValue\n"
+  "_objc_claimAutoreleasedReturnValue:\n"
+  "  b _objc_retainAutoreleasedReturnValue\n"
+);
+#endif
