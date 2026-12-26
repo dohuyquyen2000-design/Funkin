@@ -65,14 +65,35 @@ jobs:
           git submodule sync --recursive
           git submodule update --init --recursive --force
 
-      # Lime hardcodes iOS 16.0 as the minimum version for its native library.
-      # Lower it to 15.0 so the whole app really runs on iOS 15.
+      # Lime hardcodes iOS 16.0 as the minimum version in TWO places:
+      #   - project/Build.xml  (Lime's own native library)
+      #   - include.xml        (every C++/Objective-C++ file of the game itself)
+      # Apple's compiler emits iOS 16-only runtime calls (objc_claimAutoreleasedReturnValue,
+      # objc_retain_xN, objc_release_xN) when the target is 16 or higher, so both must be 15.0.
       - name: Lower Lime minimum iOS version to 15.0
         run: |
-          BUILD_XML="$(haxelib libpath lime)project/Build.xml"
-          perl -pi -e 's/name="HXCPP_IOS_MIN_VERSION" value="16\.0"/name="HXCPP_IOS_MIN_VERSION" value="15.0"/' "$BUILD_XML"
-          grep -n "HXCPP_IOS_MIN_VERSION" "$BUILD_XML"
-          grep -q 'name="HXCPP_IOS_MIN_VERSION" value="15.0"' "$BUILD_XML"
+          LIME="$(haxelib libpath lime)"
+          for f in "${LIME}include.xml" "${LIME}project/Build.xml"; do
+            perl -pi -e 's/name="HXCPP_IOS_MIN_VERSION" value="16\.0"/name="HXCPP_IOS_MIN_VERSION" value="15.0"/' "$f"
+            grep -n "HXCPP_IOS_MIN_VERSION" "$f"
+            grep -q 'name="HXCPP_IOS_MIN_VERSION" value="15.0"' "$f"
+          done
+          if grep -rn 'HXCPP_IOS_MIN_VERSION" value="1[6-9]' "$LIME" --include='*.xml'; then
+            echo "::error::Lime still asks for iOS 16 or higher somewhere"
+            exit 1
+          fi
+
+      # Earlier workaround (a hand-written copy of an iOS 16 function in ScreenUtil.mm).
+      # The real fix above makes it unnecessary, so remove it for this build only.
+      - name: Remove old iOS 16 workaround from ScreenUtil.mm
+        run: |
+          F=source/funkin/external/apple/project/src/ScreenUtil.mm
+          perl -0pi -e 's/\n?#if TARGET_OS_IOS && defined\(__arm64__\)\s*__asm__\((?:(?!#endif).)*?_objc_claimAutoreleasedReturnValue(?:(?!#endif).)*?#endif\n?//s' "$F"
+          if grep -q 'claimAutoreleasedReturnValue' "$F"; then
+            echo "::error::Could not remove the old workaround from $F"
+            exit 1
+          fi
+          tail -n 6 "$F"
 
       - name: Build HXCPP tools
         run: |
@@ -92,7 +113,7 @@ jobs:
       - name: Build Funkin' for iOS (unsigned)
         run: haxelib run lime build ios -release -nosign $FUNKIN_FLAGS
 
-      - name: Package IPA
+      - name: Locate built app
         run: |
           APP_PATH="$(find export/release/ios -type d -name '*.app' -path '*Release-iphoneos*' -prune -print | head -n 1)"
           if [ -z "$APP_PATH" ]; then
@@ -100,6 +121,38 @@ jobs:
             find export/release/ios -maxdepth 4 -name '*.app' || true
             exit 1
           fi
+          echo "APP_PATH=$APP_PATH" >> "$GITHUB_ENV"
+          echo "Found $APP_PATH"
+
+      # Fails the build (with the reason) instead of producing an app that crashes at launch.
+      - name: Check the app can start on iOS 15
+        run: |
+          EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")"
+          BIN="$APP_PATH/$EXE"
+          echo "Binary: $BIN"
+          xcrun vtool -show-build "$BIN" | grep -E 'platform|minos|sdk' || true
+          echo "::group::All Objective-C runtime functions the app imports"
+          nm -u "$BIN" 2>/dev/null | grep -E ' _objc_' | sort -u || true
+          echo "::endgroup::"
+          PATTERN='_objc_(retain|release)_x[0-9]+$|_objc_claimAutoreleasedReturnValue$'
+          BAD="$(nm -u "$BIN" 2>/dev/null | grep -E "$PATTERN" | sort -u || true)"
+          if [ -z "$BAD" ]; then
+            echo "OK: the app does not need any iOS 16-only runtime function."
+            exit 0
+          fi
+          echo "::error::The app needs functions that iOS 15 does not have:"
+          echo "$BAD"
+          echo "--- files that use them (and the iOS version they were built for) ---"
+          find export .haxelib -type f \( -name '*.a' -o -name '*.o' \) 2>/dev/null | while read -r f; do
+            if nm -u "$f" 2>/dev/null | grep -q -E "$PATTERN"; then
+              echo "$f"
+              xcrun vtool -show-build "$f" 2>/dev/null | grep -E 'minos' | sort -u | head -n 2 || true
+            fi
+          done
+          exit 1
+
+      - name: Package IPA
+        run: |
           echo "Packaging $APP_PATH"
           rm -rf ipa
           mkdir -p ipa/Payload
